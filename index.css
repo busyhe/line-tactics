@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+/* Moved from the inline <style> block in index.html */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

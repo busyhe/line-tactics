@@ -19,6 +19,10 @@ export class NetworkService {
   private socket: WebSocket | null = null;
   private onMessage: MessageCallback | null = null;
   private roomId: string = '';
+  private intentionalClose = false;
+  private hasConnectedBefore = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly RECONNECT_DELAY_MS = 3000;
 
   // Read WebSocket URL from environment variable
   private wsUrl = import.meta.env.VITE_WS_URL || '';
@@ -64,7 +68,14 @@ export class NetworkService {
 
     this.socket.onopen = () => {
       console.log('[Network] WS Connected');
-      this.send({ type: 'JOIN' });
+      if (this.hasConnectedBefore) {
+        // Reconnected mid-game: ask the opponent for the full game state
+        // instead of JOIN (which would reset the game).
+        this.send({ type: 'SYNC_REQUEST' });
+      } else {
+        this.send({ type: 'JOIN' });
+      }
+      this.hasConnectedBefore = true;
     };
 
     this.socket.onmessage = (event) => {
@@ -78,6 +89,15 @@ export class NetworkService {
 
     this.socket.onclose = () => {
       console.log('[Network] WS Disconnected');
+      // Auto-reconnect unless disconnect() was called deliberately
+      if (!this.intentionalClose) {
+        console.log(
+          `[Network] Reconnecting in ${NetworkService.RECONNECT_DELAY_MS}ms...`
+        );
+        this.reconnectTimer = setTimeout(() => {
+          this.connectWebSocket(this.roomId);
+        }, NetworkService.RECONNECT_DELAY_MS);
+      }
     };
   }
 
@@ -94,6 +114,11 @@ export class NetworkService {
   }
 
   disconnect() {
+    this.intentionalClose = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.channel) {
       this.channel.close();
       this.channel = null;

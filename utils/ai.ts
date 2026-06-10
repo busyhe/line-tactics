@@ -55,11 +55,12 @@ const getMediumMove = (
   let maxScore = -Infinity;
 
   for (const move of allMoves) {
-    const { newBoard: _newBoard, captured } = processCaptures(
-      board,
-      move.to,
-      player
-    );
+    // Simulate the move first, then evaluate captures on the resulting board.
+    // (Evaluating on the pre-move board never matches any capture pattern.)
+    const movedBoard = board.map((row) => [...row]);
+    movedBoard[move.from.r][move.from.c] = null;
+    movedBoard[move.to.r][move.to.c] = player;
+    const { captured } = processCaptures(movedBoard, move.to, player);
     let score = captured.length * 10;
 
     // Slight penalty for moving to a position where it could be captured next turn (heuristic-ish)

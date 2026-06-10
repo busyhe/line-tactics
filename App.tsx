@@ -38,6 +38,13 @@ const Game: React.FC = () => {
   const [lastMove, setLastMove] = useState<Point | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [rulesOpen, setRulesOpen] = useState<boolean>(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showNotice = (key: string) => {
+    setNotice(key);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 4000);
+  };
   const [activeEmojis, setActiveEmojis] = useState<{
     red: string | null;
     blue: string | null;
@@ -51,6 +58,8 @@ const Game: React.FC = () => {
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const networkRef = useRef<NetworkService | null>(null);
   const boardRef = useRef<BoardState>(board); // Keep latest board for network callbacks
+  // Route network messages through a ref so callbacks always see fresh state
+  const messageHandlerRef = useRef<(msg: NetworkMessage) => void>(() => {});
 
   // --- Helpers ---
   const redCount = countPieces(board, 'red');
@@ -296,18 +305,21 @@ const Game: React.FC = () => {
         const data = await res.json();
 
         if (!data.success) {
-          if (data.error === 'ROOM_FULL') {
-            alert(t('roomFull'));
-            setGameMode('lobby');
-            return;
-          }
+          showNotice(data.error === 'ROOM_FULL' ? 'roomFull' : 'joinFailed');
+          setGameMode('lobby');
+          return;
         }
 
         if (data.assignedColor) {
           finalPlayer = data.assignedColor as Player;
         }
       } catch (e) {
+        // Registration failed (e.g. network error). Abort instead of joining
+        // blindly — otherwise both players could end up with the same color.
         console.error('Failed to register room:', e);
+        showNotice('joinFailed');
+        setGameMode('lobby');
+        return;
       }
     }
 
@@ -319,7 +331,7 @@ const Game: React.FC = () => {
 
     // Init Network
     networkRef.current = new NetworkService((msg: NetworkMessage) => {
-      handleNetworkMessage(msg);
+      messageHandlerRef.current(msg);
     });
     networkRef.current.connect(room);
   };
@@ -476,11 +488,32 @@ const Game: React.FC = () => {
           handleEmoji(msg.sender, msg.payload);
         }
         break;
+      case 'SYNC_REQUEST':
+        // Opponent reconnected and asked for the full game state
+        networkRef.current?.send({
+          type: 'SYNC',
+          payload: { board, turn, winner },
+          sender: myPlayer!,
+        });
+        break;
+      case 'SYNC':
+        // Full state from opponent after our reconnect
+        if (msg.sender !== myPlayer && msg.payload?.board) {
+          setBoard(msg.payload.board);
+          setTurn(msg.payload.turn);
+          setWinner(msg.payload.winner ?? null);
+          setSelectedPiece(null);
+          setPossibleMoves([]);
+        }
+        break;
       case 'PONG':
         // Connection is alive
         break;
     }
   };
+
+  // Keep the network callback pointed at the latest handler (fresh closures)
+  messageHandlerRef.current = handleNetworkMessage;
 
   return (
     <div className='min-h-screen bg-slate-950 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-slate-900 via-slate-950 to-black flex flex-col items-center font-sans overflow-x-hidden text-slate-100 selection:bg-indigo-500 selection:text-white'>
@@ -489,6 +522,13 @@ const Game: React.FC = () => {
         <div className='absolute -top-[10%] -left-[10%] w-[60vw] h-[60vw] bg-indigo-500/10 rounded-full blur-[100px] animate-pulse' />
         <div className='absolute top-[30%] -right-[10%] w-[50vw] h-[50vw] bg-blue-500/10 rounded-full blur-[90px]' />
       </div>
+
+      {/* Notice Toast */}
+      {notice && (
+        <div className='fixed top-6 left-1/2 -translate-x-1/2 z-[110] px-4 py-2 bg-rose-950/90 backdrop-blur-md border border-rose-700/50 rounded-full shadow-lg text-xs font-bold text-rose-200'>
+          {t(notice as any)}
+        </div>
+      )}
 
       {/* Online Count Overlay */}
       <div className='fixed top-6 left-6 z-50 flex items-center gap-2 px-3 py-1.5 bg-slate-900/40 backdrop-blur-md border border-slate-700/50 rounded-full shadow-lg transition-all hover:bg-slate-900/60'>

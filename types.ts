@@ -30,6 +30,7 @@ export interface NetworkMessage {
     | 'RESET'
     | 'JOIN'
     | 'SYNC'
+    | 'SYNC_REQUEST'
     | 'ONLINE_COUNT'
     | 'EMOJI'
     | 'PLAYER_LEFT'

@@ -1,115 +1,125 @@
 /**
  * GameRoom Durable Object
- * 
+ *
  * Manages WebSocket connections for a single game room.
  * Handles player join/leave and message broadcasting.
+ *
+ * Uses the WebSocket Hibernation API:
+ * - Sessions survive DO eviction (metadata stored via serializeAttachment)
+ * - Stale connections are cleaned up by an alarm instead of setInterval
  */
+
+// Client sends a PING every 5s; allow 6 missed beats before considering stale.
+const STALE_TIMEOUT_MS = 30 * 1000;
+const CLEANUP_INTERVAL_MS = 15 * 1000;
+
 export class GameRoom {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.sessions = new Map(); // WebSocket -> { id }
   }
 
   async fetch(request) {
     const url = new URL(request.url);
-
-    // Store roomId from query params for later use in informRegistryOfLeave
     const roomId = url.searchParams.get('room');
-    if (roomId) {
-      this.roomId = roomId;
-    }
 
     // Handle WebSocket upgrade
     if (request.headers.get('Upgrade') === 'websocket') {
-      return this.handleWebSocket(request);
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+
+      // Hibernation-friendly accept: the runtime keeps the socket alive
+      // even if this DO instance is evicted from memory.
+      this.state.acceptWebSocket(server);
+
+      // Session metadata persisted on the socket itself
+      server.serializeAttachment({
+        id: crypto.randomUUID(),
+        roomId,
+        color: null,
+        lastSeen: Date.now(),
+      });
+
+      // Make sure the stale-connection alarm is scheduled
+      const currentAlarm = await this.state.storage.getAlarm();
+      if (currentAlarm === null) {
+        await this.state.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
+      }
+
+      return new Response(null, { status: 101, webSocket: client });
     }
 
     return new Response('Expected WebSocket', { status: 400 });
   }
 
-  handleWebSocket(_request) {
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
+  webSocketMessage(ws, message) {
+    try {
+      const msg = JSON.parse(message);
+      const session = ws.deserializeAttachment() || {};
 
-    // Generate unique session ID
-    const sessionId = crypto.randomUUID();
+      session.lastSeen = Date.now();
+      if (msg.sender) session.color = msg.sender;
+      ws.serializeAttachment(session);
 
-    server.accept();
-    this.sessions.set(server, { id: sessionId, lastSeen: Date.now() });
-
-    server.addEventListener('message', (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-
-        // Handle Heartbeat
-        if (msg.type === 'PING') {
-          const session = this.sessions.get(server);
-          if (session) {
-            session.lastSeen = Date.now();
-            if (msg.sender) session.color = msg.sender;
-            server.send(JSON.stringify({ type: 'PONG' }));
-            if (session.color) {
-              this.broadcast({ type: 'PRESENCE', sender: session.color }, server);
-            }
-          }
-          return;
+      // Handle Heartbeat
+      if (msg.type === 'PING') {
+        ws.send(JSON.stringify({ type: 'PONG' }));
+        if (session.color) {
+          this.broadcast({ type: 'PRESENCE', sender: session.color }, ws);
         }
-
-        // Add sender info and broadcast to all other clients
-        msg.senderId = sessionId;
-        if (msg.sender) {
-          const session = this.sessions.get(server);
-          if (session) session.color = msg.sender;
-        }
-        this.broadcast(msg, server);
-      } catch (e) {
-        console.error('Failed to parse message:', e);
-      }
-    });
-
-    server.addEventListener('close', () => {
-      const session = this.sessions.get(server);
-      this.sessions.delete(server);
-
-      if (session && session.color) {
-        this.informRegistryOfLeave(session.color);
+        return;
       }
 
-      // Notify others about disconnect
-      this.broadcast({ type: 'PLAYER_LEFT', senderId: sessionId }, server);
-    });
-
-    server.addEventListener('error', () => {
-      const session = this.sessions.get(server);
-      this.sessions.delete(server);
-      if (session && session.color) {
-        this.informRegistryOfLeave(session.color);
-      }
-    });
-
-    // Stale connection cleanup timer (Check every 5 seconds)
-    const cleanupInterval = setInterval(() => {
-      const now = Date.now();
-      for (const [ws, session] of this.sessions.entries()) {
-        if (now - session.lastSeen > 10000) { // 10 seconds timeout
-          ws.close(1001, "Stale connection");
-          this.sessions.delete(ws);
-          if (session.color) {
-            this.informRegistryOfLeave(session.color);
-          }
-          this.broadcast({ type: 'PLAYER_LEFT', senderId: session.id });
-        }
-      }
-      if (this.sessions.size === 0) {
-        clearInterval(cleanupInterval);
-      }
-    }, 5000);
-
-    return new Response(null, { status: 101, webSocket: client });
+      // Add sender info and broadcast to all other clients
+      msg.senderId = session.id;
+      this.broadcast(msg, ws);
+    } catch (e) {
+      console.error('Failed to parse message:', e);
+    }
   }
 
-  async informRegistryOfLeave(color) {
+  webSocketClose(ws) {
+    this.handleDisconnect(ws);
+  }
+
+  webSocketError(ws) {
+    this.handleDisconnect(ws);
+  }
+
+  handleDisconnect(ws) {
+    const session = ws.deserializeAttachment() || {};
+
+    if (session.color && session.roomId) {
+      this.informRegistryOfLeave(session.roomId, session.color);
+    }
+
+    // Notify others about disconnect
+    this.broadcast({ type: 'PLAYER_LEFT', senderId: session.id }, ws);
+  }
+
+  // Periodic stale-connection cleanup (replaces the old setInterval)
+  async alarm() {
+    const now = Date.now();
+
+    for (const ws of this.state.getWebSockets()) {
+      const session = ws.deserializeAttachment() || {};
+      if (now - (session.lastSeen || 0) > STALE_TIMEOUT_MS) {
+        try {
+          // webSocketClose() will fire and handle registry/broadcast cleanup
+          ws.close(1001, 'Stale connection');
+        } catch (e) {
+          console.error('Failed to close stale socket:', e);
+        }
+      }
+    }
+
+    // Keep the alarm running while there are open connections
+    if (this.state.getWebSockets().length > 0) {
+      await this.state.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
+    }
+  }
+
+  async informRegistryOfLeave(roomId, color) {
     const registryId = this.env.ROOM_REGISTRY.idFromName('global');
     const registry = this.env.ROOM_REGISTRY.get(registryId);
     try {
@@ -117,7 +127,7 @@ export class GameRoom {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          roomId: this.roomId,
+          roomId,
           color,
           action: 'leave'
         })
@@ -132,9 +142,13 @@ export class GameRoom {
    */
   broadcast(msg, sender = null) {
     const message = JSON.stringify(msg);
-    for (const [ws] of this.sessions) {
+    for (const ws of this.state.getWebSockets()) {
       if (ws !== sender && ws.readyState === WebSocket.OPEN) {
-        ws.send(message);
+        try {
+          ws.send(message);
+        } catch (e) {
+          console.error('Failed to send broadcast:', e);
+        }
       }
     }
   }

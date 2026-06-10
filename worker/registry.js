@@ -6,10 +6,11 @@
  * 
  * Auto-cleanup:
  * - Rooms with no players are deleted immediately
- * - Rooms inactive for 10 minutes are cleaned up
+ * - Rooms inactive for ROOM_TIMEOUT_MS (1 minute) are cleaned up
+ *   (clients in an active game send a heartbeat every 5 seconds)
  */
 
-const ROOM_TIMEOUT_MS = 1 * 60 * 1000; // 1 minutes
+const ROOM_TIMEOUT_MS = 1 * 60 * 1000; // 1 minute
 
 export class RoomRegistry {
   constructor(state, env) {

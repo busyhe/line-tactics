@@ -82,6 +82,7 @@ const translations = {
     statusOnline: '在线',
     statusOffline: '离线',
     roomFull: '房间已满，请选择其他房间。',
+    joinFailed: '加入房间失败，请检查网络后重试。',
   },
   en: {
     title: 'Line Tactics',
@@ -162,6 +163,7 @@ const translations = {
     statusOnline: 'ONLINE',
     statusOffline: 'OFFLINE',
     roomFull: 'Room is full, please choose another room.',
+    joinFailed: 'Failed to join room. Check your connection and try again.',
   },
 };
 
