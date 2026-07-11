@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useI18n } from '../utils/i18n';
 import { Difficulty } from '../types';
+import { getApiBaseUrl } from '../utils/endpoints';
 
 interface RoomInfo {
   roomId: string;
@@ -33,17 +34,7 @@ const Lobby: React.FC<LobbyProps> = ({
   const [loading, setLoading] = useState(false);
 
   // Base URL for API (same origin as WebSocket but HTTP)
-  const wsUrl = import.meta.env.VITE_WS_URL;
-  let apiBaseUrl = '';
-
-  if (wsUrl) {
-    apiBaseUrl = wsUrl
-      .replace('wss://', 'https://')
-      .replace('ws://', 'http://')
-      .replace('/websocket', '');
-  } else {
-    apiBaseUrl = `${window.location.protocol}//${window.location.host}`;
-  }
+  const apiBaseUrl = getApiBaseUrl();
 
   // Fetch available rooms (silent refresh after first load)
   const isFirstLoad = React.useRef(true);
@@ -245,7 +236,11 @@ const Lobby: React.FC<LobbyProps> = ({
             <input
               type='text'
               value={roomId}
-              onChange={(e) => setRoomId(e.target.value.toUpperCase())}
+              onChange={(e) =>
+                setRoomId(
+                  e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                )
+              }
               placeholder={t('enterRoomName')}
               className='w-full bg-slate-900 text-center font-mono text-xl py-3 rounded-lg border border-slate-600 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none transition-all placeholder:text-slate-700'
               maxLength={8}

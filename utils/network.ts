@@ -1,6 +1,8 @@
 import { NetworkMessage } from '../types';
+import { getWsUrl } from './endpoints';
 
 type MessageCallback = (msg: NetworkMessage) => void;
+type StatusCallback = (connected: boolean) => void;
 
 /**
  * NetworkService
@@ -18,29 +20,39 @@ export class NetworkService {
   private channel: BroadcastChannel | null = null;
   private socket: WebSocket | null = null;
   private onMessage: MessageCallback | null = null;
+  private onStatus: StatusCallback | null = null;
   private roomId: string = '';
+  private color: string | null = null;
   private intentionalClose = false;
   private hasConnectedBefore = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private static readonly RECONNECT_DELAY_MS = 3000;
+  private reconnectAttempts = 0;
+  // Exponential backoff: 1s, 2s, 4s ... capped, then give up.
+  private static readonly RECONNECT_BASE_MS = 1000;
+  private static readonly RECONNECT_MAX_MS = 30000;
+  private static readonly MAX_RECONNECT_ATTEMPTS = 8;
 
-  // Read WebSocket URL from environment variable
-  private wsUrl = import.meta.env.VITE_WS_URL || '';
+  // WebSocket URL (from env var, else derived from browser location)
+  private wsUrl = getWsUrl();
 
-  // Auto-detect URL from browser location if not configured
-  constructor(onMessage: MessageCallback) {
+  constructor(onMessage: MessageCallback, onStatus?: StatusCallback) {
     this.onMessage = onMessage;
+    this.onStatus = onStatus || null;
+  }
 
-    if (!this.wsUrl && typeof window !== 'undefined') {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      this.wsUrl = `${protocol}//${window.location.host}/websocket`;
+  /** Whether the underlying transport is currently open and usable. */
+  isConnected(): boolean {
+    if (this.useWebSocket) {
+      return this.socket?.readyState === WebSocket.OPEN;
     }
+    return this.channel !== null;
   }
 
   private useWebSocket = true; // Always try WebSocket first if auto-detected
 
-  connect(roomId: string) {
+  connect(roomId: string, color?: string) {
     this.roomId = roomId;
+    this.color = color ?? null;
 
     if (this.useWebSocket) {
       this.connectWebSocket(roomId);
@@ -63,11 +75,16 @@ export class NetworkService {
 
   private connectWebSocket(roomId: string) {
     console.log(`[Network] Connecting via WebSocket to room: ${roomId}`);
-    // Append Room ID to URL query or path
-    this.socket = new WebSocket(`${this.wsUrl}?room=${roomId}`);
+    // Append Room ID (and assigned color, so the server can stamp messages
+    // authoritatively and reject sender spoofing) to the URL query.
+    const params = new URLSearchParams({ room: roomId });
+    if (this.color) params.set('color', this.color);
+    this.socket = new WebSocket(`${this.wsUrl}?${params.toString()}`);
 
     this.socket.onopen = () => {
       console.log('[Network] WS Connected');
+      this.reconnectAttempts = 0;
+      this.onStatus?.(true);
       if (this.hasConnectedBefore) {
         // Reconnected mid-game: ask the opponent for the full game state
         // instead of JOIN (which would reset the game).
@@ -89,28 +106,45 @@ export class NetworkService {
 
     this.socket.onclose = () => {
       console.log('[Network] WS Disconnected');
-      // Auto-reconnect unless disconnect() was called deliberately
-      if (!this.intentionalClose) {
-        console.log(
-          `[Network] Reconnecting in ${NetworkService.RECONNECT_DELAY_MS}ms...`
-        );
-        this.reconnectTimer = setTimeout(() => {
-          this.connectWebSocket(this.roomId);
-        }, NetworkService.RECONNECT_DELAY_MS);
+      this.onStatus?.(false);
+
+      if (this.intentionalClose) return;
+
+      // Auto-reconnect with exponential backoff, up to a maximum number of
+      // attempts, so a dead server doesn't spin forever.
+      if (this.reconnectAttempts >= NetworkService.MAX_RECONNECT_ATTEMPTS) {
+        console.warn('[Network] Giving up reconnecting after max attempts');
+        return;
       }
+
+      const delay = Math.min(
+        NetworkService.RECONNECT_BASE_MS * 2 ** this.reconnectAttempts,
+        NetworkService.RECONNECT_MAX_MS
+      );
+      this.reconnectAttempts++;
+      console.log(
+        `[Network] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})...`
+      );
+      this.reconnectTimer = setTimeout(() => {
+        this.connectWebSocket(this.roomId);
+      }, delay);
     };
   }
 
-  send(msg: NetworkMessage) {
+  /** Sends a message. Returns false if the transport is not currently open. */
+  send(msg: NetworkMessage): boolean {
     if (
       this.useWebSocket &&
       this.socket &&
       this.socket.readyState === WebSocket.OPEN
     ) {
       this.socket.send(JSON.stringify(msg));
-    } else if (this.channel) {
+      return true;
+    } else if (!this.useWebSocket && this.channel) {
       this.channel.postMessage(msg);
+      return true;
     }
+    return false;
   }
 
   disconnect() {

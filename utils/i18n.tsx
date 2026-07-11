@@ -27,6 +27,7 @@ const translations = {
     exitToMenu: '退出到主菜单',
     howToPlay: '玩法说明',
     turnIndicator: '{color} 方回合',
+    turn: '回合',
     winnerTitle: '获胜者',
     blueWins: '蓝方获胜！',
     redWins: '红方获胜！',
@@ -74,6 +75,8 @@ const translations = {
     footerSourceCode: '源代码',
     blueWinsFull: '蓝方获胜！红方全军覆没。',
     redWinsFull: '红方获胜！蓝方全军覆没。',
+    blueWinsStalemate: '蓝方获胜！红方无子可走。',
+    redWinsStalemate: '红方获胜！蓝方无子可走。',
     logThinking: '{color} {text}',
     me: '我',
     victory: '胜利',
@@ -83,6 +86,7 @@ const translations = {
     statusOffline: '离线',
     roomFull: '房间已满，请选择其他房间。',
     joinFailed: '加入房间失败，请检查网络后重试。',
+    connectionLost: '连接已断开，正在尝试重连...',
   },
   en: {
     title: 'Line Tactics',
@@ -108,6 +112,7 @@ const translations = {
     exitToMenu: 'Exit to Menu',
     howToPlay: 'How to Play',
     turnIndicator: "{color}'s Turn",
+    turn: 'Turn',
     winnerTitle: 'Winner',
     blueWins: 'Blue wins!',
     redWins: 'Red wins!',
@@ -155,6 +160,8 @@ const translations = {
     footerSourceCode: 'Source Code',
     blueWinsFull: 'Blue wins! Red eliminated.',
     redWinsFull: 'Red wins! Blue eliminated.',
+    blueWinsStalemate: 'Blue wins! Red has no moves left.',
+    redWinsStalemate: 'Red wins! Blue has no moves left.',
     logThinking: '{color} {text}',
     me: 'ME',
     victory: 'VICTORY',
@@ -164,6 +171,7 @@ const translations = {
     statusOffline: 'OFFLINE',
     roomFull: 'Room is full, please choose another room.',
     joinFailed: 'Failed to join room. Check your connection and try again.',
+    connectionLost: 'Connection lost. Reconnecting...',
   },
 };
 
@@ -178,10 +186,27 @@ interface I18nContextType {
 
 const I18nContext = createContext<I18nContextType | undefined>(undefined);
 
+const STORAGE_KEY = 'line-tactics-lang';
+
+const getInitialLang = (): Language => {
+  if (typeof window === 'undefined') return 'zh';
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  if (saved === 'zh' || saved === 'en') return saved;
+  // Fall back to the browser language, defaulting to Chinese.
+  return navigator.language?.toLowerCase().startsWith('en') ? 'en' : 'zh';
+};
+
 export const I18nProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
-  const [lang, setLang] = useState<Language>('zh');
+  const [lang, setLangState] = useState<Language>(getInitialLang);
+
+  const setLang = (next: Language) => {
+    setLangState(next);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    }
+  };
 
   const t = (
     key: keyof typeof translations.en,
@@ -190,7 +215,7 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({
     let text = translations[lang][key] || translations.en[key] || key;
     if (params) {
       Object.entries(params).forEach(([k, v]) => {
-        text = text.replace(`{${k}}`, String(v));
+        text = text.replaceAll(`{${k}}`, String(v));
       });
     }
     return text;

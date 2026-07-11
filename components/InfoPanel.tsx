@@ -8,6 +8,7 @@ interface InfoPanelProps {
   redCount: number;
   blueCount: number;
   myPlayer: Player | null;
+  isOnline: boolean;
   isOpponentOnline: boolean;
   activeEmojis: { red: string | null; blue: string | null };
   onSendEmoji: (emoji: string) => void;
@@ -31,7 +32,7 @@ const EMOJIS = [
   '🤔',
   '😭',
   '😡',
-  '�',
+  '😉',
   '🤖',
   '🍀',
   '🫡',
@@ -61,6 +62,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({
   redCount,
   blueCount,
   myPlayer,
+  isOnline,
   isOpponentOnline,
   activeEmojis,
   onSendEmoji,
@@ -189,9 +191,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({
               </div>
               {turn === 'red' && !winner && (
                 <div className='absolute -bottom-1 left-1/2 -translate-x-1/2 text-[10px] bg-white text-red-600 font-bold px-2 py-0.5 rounded-full shadow-sm whitespace-nowrap'>
-                  {t('turnIndicator', { color: '' })
-                    .replace("'s Turn", '')
-                    .replace('方回合', '')}
+                  {t('turn')}
                 </div>
               )}
               {myPlayer === 'red' && (
@@ -203,7 +203,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({
             <span className='text-3xl font-black text-white drop-shadow-md'>
               {redCount}
             </span>
-            {myPlayer === 'blue' && (
+            {isOnline && myPlayer === 'blue' && (
               <StatusIndicator isOnline={isOpponentOnline} />
             )}
           </div>
@@ -247,9 +247,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({
               </div>
               {turn === 'blue' && !winner && (
                 <div className='absolute -bottom-1 left-1/2 -translate-x-1/2 text-[10px] bg-white text-blue-600 font-bold px-2 py-0.5 rounded-full shadow-sm whitespace-nowrap'>
-                  {t('turnIndicator', { color: '' })
-                    .replace("'s Turn", '')
-                    .replace('方回合', '')}
+                  {t('turn')}
                 </div>
               )}
               {myPlayer === 'blue' && (
@@ -261,15 +259,15 @@ const InfoPanel: React.FC<InfoPanelProps> = ({
             <span className='text-3xl font-black text-white drop-shadow-md'>
               {blueCount}
             </span>
-            {myPlayer === 'red' && (
+            {isOnline && myPlayer === 'red' && (
               <StatusIndicator isOnline={isOpponentOnline} />
             )}
           </div>
         </div>
       </div>
 
-      {/* Emoji Bar (only in online mode for myPlayer) */}
-      {myPlayer && (
+      {/* Emoji Bar (only in online mode) */}
+      {isOnline && myPlayer && (
         <div className='flex items-center justify-between bg-slate-900/40 backdrop-blur-sm rounded-xl p-2 border border-slate-700/50'>
           <div className='flex gap-1.5 overflow-x-auto no-scrollbar py-0.5 scroll-smooth'>
             {EMOJIS.map((emoji) => (

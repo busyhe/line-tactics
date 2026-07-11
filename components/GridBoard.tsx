@@ -1,7 +1,77 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { BoardState, Player, Point, BOARD_SIZE } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useI18n } from '../utils/i18n';
+
+type IdGrid = (string | null)[][];
+
+/**
+ * Assigns each piece a stable identity that follows it across cells, so
+ * framer-motion can slide a piece from its old square to its new one instead
+ * of fading out/in. Correct for the game's single-move-per-turn flow:
+ *  - unmoved pieces keep their id (same colour, same square)
+ *  - a newly-occupied square inherits the id of the same-colour square that
+ *    just became empty (the piece that moved)
+ *  - captured pieces simply drop their id (they animate out)
+ */
+const reconcileIds = (
+  board: BoardState,
+  prevBoard: BoardState | null,
+  prevIds: IdGrid | null,
+  allocId: () => string
+): IdGrid => {
+  const ids: IdGrid = board.map((row) => row.map(() => null));
+
+  if (!prevBoard || !prevIds) {
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        if (board[r][c]) ids[r][c] = allocId();
+      }
+    }
+    return ids;
+  }
+
+  const usedPrev = new Set<string>();
+
+  // 1. Keep ids where the same colour sits on the same square.
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      if (board[r][c] && board[r][c] === prevBoard[r][c]) {
+        ids[r][c] = prevIds[r][c];
+        usedPrev.add(`${r},${c}`);
+      }
+    }
+  }
+
+  // 2. For each remaining occupied square, inherit the id of the nearest
+  //    same-colour square that has just become empty.
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const color = board[r][c];
+      if (!color || ids[r][c]) continue;
+
+      let best: { pr: number; pc: number; dist: number } | null = null;
+      for (let pr = 0; pr < BOARD_SIZE; pr++) {
+        for (let pc = 0; pc < BOARD_SIZE; pc++) {
+          if (usedPrev.has(`${pr},${pc}`)) continue;
+          if (prevBoard[pr][pc] === color && board[pr][pc] !== color) {
+            const dist = Math.abs(pr - r) + Math.abs(pc - c);
+            if (!best || dist < best.dist) best = { pr, pc, dist };
+          }
+        }
+      }
+
+      if (best) {
+        ids[r][c] = prevIds[best.pr][best.pc];
+        usedPrev.add(`${best.pr},${best.pc}`);
+      } else {
+        ids[r][c] = allocId();
+      }
+    }
+  }
+
+  return ids;
+};
 
 interface GridBoardProps {
   board: BoardState;
@@ -30,6 +100,25 @@ const GridBoard: React.FC<GridBoardProps> = ({
   const isLocalMode = myPlayer === null;
   const isMyTurn = isLocalMode || turn === myPlayer;
   const canInteract = !winner && isMyTurn;
+
+  // Stable per-piece identities so moves slide instead of fading. Reconciled
+  // during render (memo-like) whenever the board reference changes.
+  const idStateRef = useRef<{
+    board: BoardState | null;
+    ids: IdGrid | null;
+    counter: number;
+  }>({ board: null, ids: null, counter: 0 });
+  if (idStateRef.current.board !== board) {
+    const state = idStateRef.current;
+    const ids = reconcileIds(
+      board,
+      state.board,
+      state.ids,
+      () => `p${state.counter++}`
+    );
+    idStateRef.current = { board, ids, counter: state.counter };
+  }
+  const idGrid = idStateRef.current.ids as IdGrid;
 
   // Flip board for blue player so their pieces appear at bottom
   const shouldFlip = myPlayer === 'blue';
@@ -183,7 +272,8 @@ const GridBoard: React.FC<GridBoardProps> = ({
                 <AnimatePresence mode='wait'>
                   {cell && (
                     <motion.div
-                      layoutId={`piece-${r}-${c}`}
+                      layoutId={`piece-${idGrid[r][c] ?? `${r}-${c}`}`}
+                      layout
                       initial={{ scale: 0, opacity: 0 }}
                       animate={{
                         scale: selected ? 1.2 : 1,

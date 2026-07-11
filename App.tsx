@@ -12,14 +12,19 @@ import {
   getValidMoves,
   processCaptures,
   countPieces,
+  hasAnyValidMoves,
+  isValidBoard,
+  isValidPoint,
 } from './utils/gameLogic';
 import { NetworkService } from './utils/network';
+import { getApiBaseUrl, getLobbyWsUrl, isValidRoomId } from './utils/endpoints';
 import GridBoard from './components/GridBoard';
 import InfoPanel from './components/InfoPanel';
 import RulesModal from './components/RulesModal';
 import Lobby from './components/Lobby';
 import GameResult from './components/GameResult';
 import { I18nProvider, useI18n } from './utils/i18n';
+import ErrorBoundary from './components/ErrorBoundary';
 import { getBotMove } from './utils/ai';
 import { Difficulty } from './types';
 
@@ -56,6 +61,7 @@ const Game: React.FC = () => {
   const [myPlayer, setMyPlayer] = useState<Player | null>(null); // null = local (both)
   const [roomId, setRoomId] = useState<string>('');
   const [onlineCount, setOnlineCount] = useState<number>(0);
+  const [isConnected, setIsConnected] = useState<boolean>(false);
   const networkRef = useRef<NetworkService | null>(null);
   const boardRef = useRef<BoardState>(board); // Keep latest board for network callbacks
   // Route network messages through a ref so callbacks always see fresh state
@@ -92,6 +98,8 @@ const Game: React.FC = () => {
         networkRef.current.disconnect();
         networkRef.current = null;
       }
+      setIsConnected(false);
+      setIsOpponentOnline(false);
     }
   }, [gameMode]);
 
@@ -121,20 +129,14 @@ const Game: React.FC = () => {
 
     // WebSocket for real-time online count updates
     let ws: WebSocket | null = null;
-    let reconnectTimeout: any;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | undefined;
+    // Guard so the close handler doesn't schedule a reconnect after the
+    // effect has been torn down (which would leak an ever-growing set of
+    // sockets, especially under React StrictMode's double-invoke).
+    let disposed = false;
 
     const connectWS = () => {
-      let wsUrl = import.meta.env.VITE_WS_URL;
-
-      // Auto-detect URL if not configured (useful for custom domains in China)
-      if (!wsUrl) {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        wsUrl = `${protocol}//${window.location.host}/websocket`;
-      }
-
-      const lobbyWsUrl = wsUrl.replace('/websocket', '/lobby-ws');
-
-      ws = new WebSocket(lobbyWsUrl);
+      ws = new WebSocket(getLobbyWsUrl());
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -146,6 +148,7 @@ const Game: React.FC = () => {
         }
       };
       ws.onclose = () => {
+        if (disposed) return;
         reconnectTimeout = setTimeout(connectWS, 5000);
       };
     };
@@ -153,8 +156,9 @@ const Game: React.FC = () => {
     connectWS();
 
     return () => {
-      if (ws) ws.close();
+      disposed = true;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      if (ws) ws.close();
     };
   }, []);
 
@@ -163,18 +167,7 @@ const Game: React.FC = () => {
     if (gameMode !== 'online' || !roomId || !myPlayer) return;
 
     const sendHeartbeat = async () => {
-      const wsUrl = import.meta.env.VITE_WS_URL;
-      let apiBaseUrl = '';
-
-      if (wsUrl) {
-        apiBaseUrl = wsUrl
-          .replace('wss://', 'https://')
-          .replace('ws://', 'http://')
-          .replace('/websocket', '');
-      } else {
-        apiBaseUrl = `${window.location.protocol}//${window.location.host}`;
-      }
-
+      const apiBaseUrl = getApiBaseUrl();
       if (!apiBaseUrl) return;
 
       try {
@@ -213,15 +206,13 @@ const Game: React.FC = () => {
   useEffect(() => {
     if (gameMode !== 'bot' || winner || turn === 'red') return;
 
-    // Simulate thinking delay
+    // Log that the bot is thinking, then move after a short delay.
+    // Capture logs are emitted by executeMove itself.
+    addLog({ key: 'botThinking' });
     const timer = setTimeout(() => {
       const move = getBotMove(board, 'blue', difficulty);
       if (move) {
         executeMove(move);
-        addLog({
-          key: 'logThinking',
-          params: { color: { key: 'blue' }, text: { key: 'thinking' } },
-        });
       }
     }, 1000);
 
@@ -232,17 +223,7 @@ const Game: React.FC = () => {
   const unregisterFromRoom = async () => {
     if (!roomId || !myPlayer) return;
 
-    const wsUrl = import.meta.env.VITE_WS_URL;
-    let apiBaseUrl = '';
-
-    if (wsUrl) {
-      apiBaseUrl = wsUrl
-        .replace('wss://', 'https://')
-        .replace('ws://', 'http://')
-        .replace('/websocket', '');
-    } else {
-      apiBaseUrl = `${window.location.protocol}//${window.location.host}`;
-    }
+    const apiBaseUrl = getApiBaseUrl();
 
     if (apiBaseUrl) {
       try {
@@ -273,23 +254,18 @@ const Game: React.FC = () => {
   };
 
   const startOnlineGame = async (room: string, role: 'host' | 'join') => {
+    if (!isValidRoomId(room)) {
+      showNotice('joinFailed');
+      return;
+    }
+
     resetGame();
     setGameMode('online');
     setRoomId(room);
 
-    const wsUrl = import.meta.env.VITE_WS_URL;
-    let apiBaseUrl = '';
+    const apiBaseUrl = getApiBaseUrl();
 
-    if (wsUrl) {
-      apiBaseUrl = wsUrl
-        .replace('wss://', 'https://')
-        .replace('ws://', 'http://')
-        .replace('/websocket', '');
-    } else {
-      apiBaseUrl = `${window.location.protocol}//${window.location.host}`;
-    }
-
-    let finalPlayer = role === 'host' ? 'red' : 'blue';
+    let finalPlayer: Player = role === 'host' ? 'red' : 'blue';
 
     if (apiBaseUrl) {
       try {
@@ -330,10 +306,19 @@ const Game: React.FC = () => {
     });
 
     // Init Network
-    networkRef.current = new NetworkService((msg: NetworkMessage) => {
-      messageHandlerRef.current(msg);
-    });
-    networkRef.current.connect(room);
+    networkRef.current = new NetworkService(
+      (msg: NetworkMessage) => {
+        messageHandlerRef.current(msg);
+      },
+      (connected: boolean) => {
+        setIsConnected(connected);
+        if (!connected) {
+          setIsOpponentOnline(false);
+          showNotice('connectionLost');
+        }
+      }
+    );
+    networkRef.current.connect(room, finalPlayer);
   };
 
   const resetGame = () => {
@@ -396,15 +381,25 @@ const Game: React.FC = () => {
     if (!selectedPiece || winner) return;
     if (gameMode === 'online' && turn !== myPlayer) return;
 
-    executeMove({ from: selectedPiece, to: { r, c } });
+    // Don't allow a move while disconnected — it would desync the boards
+    // since the opponent would never receive it.
+    if (gameMode === 'online' && !networkRef.current?.isConnected()) {
+      showNotice('connectionLost');
+      return;
+    }
+
+    const from = selectedPiece;
+
+    executeMove({ from, to: { r, c } });
 
     // Broadcast if online
     if (gameMode === 'online') {
-      networkRef.current?.send({
+      const sent = networkRef.current?.send({
         type: 'MOVE',
-        payload: { from: selectedPiece, to: { r, c } },
+        payload: { from, to: { r, c } },
         sender: myPlayer!,
       });
+      if (!sent) showNotice('connectionLost');
     }
   };
 
@@ -444,7 +439,19 @@ const Game: React.FC = () => {
 
     // 5. Switch Turn (if no win)
     if (!hasWon) {
-      setTurn((prev) => (prev === 'red' ? 'blue' : 'red'));
+      const nextTurn: Player = movingPiece === 'red' ? 'blue' : 'red';
+
+      // Stalemate: if the next player is boxed in with no legal moves,
+      // they lose and the player who just moved wins.
+      if (!hasAnyValidMoves(newBoard, nextTurn)) {
+        setWinner(movingPiece);
+        addLog({
+          key: nextTurn === 'red' ? 'blueWinsStalemate' : 'redWinsStalemate',
+        });
+        return;
+      }
+
+      setTurn(nextTurn);
     }
   };
 
@@ -460,7 +467,32 @@ const Game: React.FC = () => {
       case 'MOVE':
         if (msg.sender !== myPlayer) {
           // Use boardRef to get latest board state (avoids closure issue)
-          executeMove(msg.payload, boardRef.current);
+          const currentBoard = boardRef.current;
+          const payload = msg.payload;
+
+          // Validate the move before applying it. An out-of-range or
+          // otherwise malformed payload from a misbehaving/malicious peer
+          // must never be able to crash the client.
+          const valid =
+            !!payload &&
+            isValidPoint(payload.from) &&
+            isValidPoint(payload.to) &&
+            // The moving piece must belong to the sender...
+            currentBoard[payload.from.r][payload.from.c] === msg.sender &&
+            // ...it must actually be the sender's turn...
+            msg.sender === turn &&
+            // ...and the destination must be a legal move.
+            getValidMoves(currentBoard, payload.from).some(
+              (m) => m.r === payload.to.r && m.c === payload.to.c
+            );
+
+          if (valid) {
+            executeMove(payload, currentBoard);
+          } else {
+            console.warn('[Network] Ignored invalid MOVE payload', payload);
+            // Re-sync from the opponent to recover from any divergence.
+            networkRef.current?.send({ type: 'SYNC_REQUEST', sender: myPlayer! });
+          }
         }
         break;
       case 'RESET':
@@ -468,10 +500,14 @@ const Game: React.FC = () => {
         addLog({ key: 'logOpponentReset' });
         break;
       case 'JOIN':
-        addLog({ key: 'logPlayerJoined' });
-        // Reset game when second player joins for a fresh start
-        resetGame();
         setIsOpponentOnline(true);
+        // Only reset for a fresh start if the game hasn't begun yet. A JOIN
+        // from a reconnecting client or an unexpected third party must not be
+        // able to wipe an in-progress game.
+        if (!lastMove && !winner) {
+          addLog({ key: 'logPlayerJoined' });
+          resetGame();
+        }
         // Respond to joining player so they know host is online
         if (myPlayer === 'red') {
           networkRef.current?.send({ type: 'PRESENCE', sender: 'red' });
@@ -498,12 +534,22 @@ const Game: React.FC = () => {
         break;
       case 'SYNC':
         // Full state from opponent after our reconnect
-        if (msg.sender !== myPlayer && msg.payload?.board) {
+        if (
+          msg.sender !== myPlayer &&
+          msg.payload &&
+          isValidBoard(msg.payload.board) &&
+          (msg.payload.turn === 'red' || msg.payload.turn === 'blue') &&
+          (msg.payload.winner === 'red' ||
+            msg.payload.winner === 'blue' ||
+            msg.payload.winner == null)
+        ) {
           setBoard(msg.payload.board);
           setTurn(msg.payload.turn);
           setWinner(msg.payload.winner ?? null);
           setSelectedPiece(null);
           setPossibleMoves([]);
+        } else if (msg.sender !== myPlayer) {
+          console.warn('[Network] Ignored invalid SYNC payload', msg.payload);
         }
         break;
       case 'PONG':
@@ -610,6 +656,7 @@ const Game: React.FC = () => {
                 redCount={redCount}
                 blueCount={blueCount}
                 myPlayer={myPlayer}
+                isOnline={gameMode === 'online'}
                 isOpponentOnline={isOpponentOnline}
                 activeEmojis={activeEmojis}
                 onSendEmoji={sendEmoji}
@@ -713,9 +760,11 @@ const Game: React.FC = () => {
 
 const App: React.FC = () => {
   return (
-    <I18nProvider>
-      <Game />
-    </I18nProvider>
+    <ErrorBoundary>
+      <I18nProvider>
+        <Game />
+      </I18nProvider>
+    </ErrorBoundary>
   );
 };
 

@@ -8,6 +8,9 @@
 export { GameRoom } from './room.js';
 export { RoomRegistry } from './registry.js';
 
+// Room IDs are 1-8 uppercase alphanumerics. Keep in sync with the client.
+const ROOM_ID_PATTERN = /^[A-Z0-9]{1,8}$/;
+
 // CORS headers for cross-origin requests
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -42,19 +45,6 @@ export default {
       });
     }
 
-    // Clear rooms endpoint: POST /rooms/clear
-    if (url.pathname === '/rooms/clear' && request.method === 'POST') {
-      const registryId = env.ROOM_REGISTRY.idFromName('global');
-      const registry = env.ROOM_REGISTRY.get(registryId);
-      const response = await registry.fetch(new Request('http://internal/rooms/clear', {
-        method: 'POST'
-      }));
-      const data = await response.json();
-      return new Response(JSON.stringify(data), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      });
-    }
-
     // Register room endpoint: POST /register
     if (url.pathname === '/register' && request.method === 'POST') {
       const registryId = env.ROOM_REGISTRY.idFromName('global');
@@ -73,8 +63,8 @@ export default {
     if (url.pathname === '/websocket') {
       const roomId = url.searchParams.get('room');
 
-      if (!roomId) {
-        return new Response('Missing room parameter', {
+      if (!roomId || !ROOM_ID_PATTERN.test(roomId)) {
+        return new Response('Invalid or missing room parameter', {
           status: 400,
           headers: corsHeaders
         });

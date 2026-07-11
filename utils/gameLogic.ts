@@ -50,6 +50,54 @@ export const getValidMoves = (board: BoardState, piece: Point): Point[] => {
 };
 
 /**
+ * Type guard: validates that an untrusted value is a well-formed board,
+ * i.e. a BOARD_SIZE x BOARD_SIZE grid whose cells are 'red', 'blue' or null.
+ * Used to sanitize board state received over the network.
+ */
+export const isValidBoard = (value: unknown): value is BoardState => {
+  if (!Array.isArray(value) || value.length !== BOARD_SIZE) return false;
+  return value.every(
+    (row) =>
+      Array.isArray(row) &&
+      row.length === BOARD_SIZE &&
+      row.every((cell) => cell === 'red' || cell === 'blue' || cell === null)
+  );
+};
+
+/**
+ * Type guard: validates that an untrusted value is a valid in-bounds Point.
+ */
+export const isValidPoint = (value: unknown): value is Point => {
+  if (typeof value !== 'object' || value === null) return false;
+  const { r, c } = value as Record<string, unknown>;
+  return (
+    typeof r === 'number' &&
+    typeof c === 'number' &&
+    Number.isInteger(r) &&
+    Number.isInteger(c) &&
+    r >= 0 &&
+    r < BOARD_SIZE &&
+    c >= 0 &&
+    c < BOARD_SIZE
+  );
+};
+
+/**
+ * Returns true if the player has at least one legal move available.
+ * Used to detect stalemates (a player boxed in with no moves).
+ */
+export const hasAnyValidMoves = (board: BoardState, player: Player): boolean => {
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      if (board[r][c] === player && getValidMoves(board, { r, c }).length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+/**
  * Counts pieces for a player.
  */
 export const countPieces = (board: BoardState, player: Player): number => {
