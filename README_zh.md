@@ -65,7 +65,7 @@ pnpm dev
 部署 Cloudflare Worker：
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 ## 📜 游戏玩法

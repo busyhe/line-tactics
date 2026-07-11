@@ -22,6 +22,11 @@ export class GameRoom {
   async fetch(request) {
     const url = new URL(request.url);
     const roomId = url.searchParams.get('room');
+    // Colour is assigned by the registry before the socket connects and passed
+    // in the query string. Pinning it here lets the server stamp every message
+    // with the true sender, so a client cannot spoof the other player's colour.
+    const rawColor = url.searchParams.get('color');
+    const color = rawColor === 'red' || rawColor === 'blue' ? rawColor : null;
 
     // Handle WebSocket upgrade
     if (request.headers.get('Upgrade') === 'websocket') {
@@ -36,7 +41,7 @@ export class GameRoom {
       server.serializeAttachment({
         id: crypto.randomUUID(),
         roomId,
-        color: null,
+        color,
         lastSeen: Date.now(),
       });
 
@@ -58,8 +63,13 @@ export class GameRoom {
       const session = ws.deserializeAttachment() || {};
 
       session.lastSeen = Date.now();
-      if (msg.sender) session.color = msg.sender;
+      // Fall back to the message's claimed sender only if the socket has no
+      // pinned colour (e.g. legacy clients that don't send it in the URL).
+      if (!session.color && msg.sender) session.color = msg.sender;
       ws.serializeAttachment(session);
+
+      // Stamp the authoritative sender so clients can't impersonate a colour.
+      if (session.color) msg.sender = session.color;
 
       // Handle Heartbeat
       if (msg.type === 'PING') {

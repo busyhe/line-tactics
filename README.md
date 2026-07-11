@@ -62,7 +62,7 @@ pnpm dev
 Deploy the Cloudflare Worker:
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 ## 📜 How to Play

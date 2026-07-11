@@ -16,8 +16,6 @@ const GameResult: React.FC<GameResultProps> = ({
 }) => {
   const { t } = useI18n();
 
-  if (!winner) return null;
-
   const isLocal = myPlayer === null;
   const isVictory = isLocal || winner === myPlayer;
 
@@ -45,6 +43,7 @@ const GameResult: React.FC<GameResultProps> = ({
 
   return (
     <AnimatePresence>
+      {winner && (
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -157,6 +156,7 @@ const GameResult: React.FC<GameResultProps> = ({
           </div>
         )}
       </motion.div>
+      )}
     </AnimatePresence>
   );
 };
